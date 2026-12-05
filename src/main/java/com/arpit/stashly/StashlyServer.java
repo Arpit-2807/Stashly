@@ -32,7 +32,7 @@ public class StashlyServer {
         return serverSocket.getLocalPort();
     }
 
-    //The door loop: wait for a client, hire a thread for it, go bac kto waiting
+    //The door loop: wait for a client, hire a thread for it, go back to waiting
     public void run() {
         while(running) {
             try {

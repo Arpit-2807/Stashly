@@ -2,6 +2,7 @@ package com.arpit.stashly;
 
 import java.util.List;
 
+
 public class CommandHandler {
 
     private final Store store;
@@ -32,12 +33,9 @@ public class CommandHandler {
                 return RespWriter.bulk(command.get(1));
 
             case "SET": {
-                if(command.size() != 3) {
-                    return wrongArgs("set");
-                }
-                store.set(command.get(1), command.get(2));
-                return RespWriter.simple("OK");
+                return set(command);
             }
+
 
             case "GET": {
                 if(command.size() != 2) {
@@ -100,6 +98,33 @@ public class CommandHandler {
                 store.clear();
                 return RespWriter.simple("OK");
 
+            case "EXPIRE":
+                if (command.size() !=3){
+                    return wrongArgs("expire");
+                }
+                return expire(command.get(1), command.get(2));
+
+            case "TTL": {
+                if(command.size() != 2) {
+                    return wrongArgs("ttl");
+                }
+                long millis = store.ttlMillis(command.get(1));
+                // negative numbers (-1, -2) are codes, so we keep them as they are
+                return RespWriter.integer(millis < 0 ? millis : (millis + 500) / 1000);
+            }
+
+            case "PTTL":
+                if (command.size() != 2) {
+                    return wrongArgs("pttl");
+                }
+                return RespWriter.integer(store.ttlMillis(command.get(1)));
+
+            case "PERSIST":
+                if(command.size() != 2) {
+                    return wrongArgs("persist");
+                }
+                return RespWriter.integer(store.persist(command.get(1)) ? 1 : 0);
+
             default:
                 return RespWriter.error("unknown command '" + name + "'");
         }
@@ -107,6 +132,60 @@ public class CommandHandler {
 
     private String wrongArgs(String commandName) {
         return RespWriter.error("wrong number of arguments for '" + commandName + "' command");
+    }
+
+    //SET key value [EX seconds | PX milliseconds]
+    private String set(List<String> command) {
+        if(command.size() !=3 && command.size() !=5) {
+            return wrongArgs("set");
+        }
+        String key = command.get(1);
+        String value = command.get(2);
+        if(command.size() == 3) {
+            store.set(key, value);
+            return RespWriter.simple("OK");
+        }
+
+        long amount;
+        try {
+            amount = Long.parseLong(command.get(4));
+        } catch (NumberFormatException e) {
+            return RespWriter.error("value is not an integer or out of range");
+        }
+        if(amount <= 0) {
+            return RespWriter.error("invalid expire time in 'set' command");
+        }
+
+        try {
+            long ttlMillis;
+            switch (command.get(3).toUpperCase()) {
+                case "EX":
+                    ttlMillis = Math.multiplyExact(amount, 1000L);
+                    break;
+
+                case "PX":
+                    ttlMillis = amount;
+                    break;
+
+                default:
+                    return RespWriter.error("syntax error");
+            }
+            store.setWithExpiry(key, value, ttlMillis);
+            return RespWriter.simple("OK");
+        } catch (ArithmeticException e) {
+            return RespWriter.error("invalid expire time in 'set' command");
+        }
+    }
+
+    private String expire(String key, String secondsText){
+        try {
+            long seconds = Long.parseLong(secondsText);
+            return RespWriter.integer(store.expire(key, seconds) ? 1 : 0);
+        } catch (NumberFormatException e) {
+            return RespWriter.error("value is not an integer or out of range");
+        } catch (ArithmeticException e) {
+            return RespWriter.error("invalid expire time in 'expire' command");
+        }
     }
 
     private String changeNumber(String key, long delta) {
