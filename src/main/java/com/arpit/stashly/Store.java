@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
+import java.util.Iterator;
+import java.util.Set;
 
 public class Store {
 
@@ -21,6 +23,8 @@ public class Store {
 
     private final Map<String, Entry> data = new ConcurrentHashMap<>();
     private final LongSupplier clock;     // gives "now" in milliseconds
+    private final Set<String> expiring = ConcurrentHashMap.newKeySet(); // keys that have (or recently had) an expiry. The cleaner only walks through these.
+    private Iterator<String> sweepCursor = Collections.emptyIterator(); // The cleaner's bookmark. Only ONE thread (the cleaner) may call removeExpired.
 
     public Store() {
         this(System::currentTimeMillis);  // real time
@@ -51,6 +55,7 @@ public class Store {
     public void setWithExpiry(String key, String value, long ttlMillis) {
         long expireAt = Math.addExact(clock.getAsLong(), ttlMillis);
         data.put(key, new Entry(value, expireAt));
+        expiring.add(key);
     }
 
     public String get(String key) {
@@ -93,6 +98,9 @@ public class Store {
             changed[0] = true;
             return (expireAt <= now) ? null : new Entry(old.value(), expireAt);
         });
+        if(changed[0]) {
+            expiring.add(key);
+        }
         return changed[0];
     }
 
@@ -163,5 +171,47 @@ public class Store {
             }
         }
         return sb.toString();
+    }
+
+    // checks at most maxkeys keys that have an expiry and deletes the dead ones.
+    // Returns how many keys it deleted.
+    public int removeExpired(int maxKeys) {
+        long now = clock.getAsLong();
+        int checked = 0;
+        int removed = 0;
+        boolean startedNewLap = false;
+
+        while(checked < maxKeys) {
+            if(!sweepCursor.hasNext()) {
+                if(startedNewLap) {
+                    break; // we already went around once in thid call
+                }
+                startedNewLap = true;
+                sweepCursor = expiring.iterator(); // start a new lap
+                continue;
+            }
+            String key = sweepCursor.next();
+            checked++;
+
+            Entry entry = data.get(key);
+            if(entry != null && entry.isExpired(now)) {
+                if(data.remove(key, entry)) { // compare-and-remove: only THIS entry
+                    removed++;
+                }
+                forgetIfStale(key);
+            } else if (entry == null || entry.expireAtMillis() == NO_EXPIRY) {
+                forgetIfStale(key); // the key lost is expiry, stop tracking it
+            }
+        }
+        return removed;
+    }
+
+    // stop tracking a key, unless someone gave it a new expiry in the meantime.
+    private void forgetIfStale(String key) {
+        expiring.remove(key);
+        Entry again = data.get(key);
+        if(again != null && again.expireAtMillis() != NO_EXPIRY) {
+            expiring.add(key); // put it back: it has an expiry again
+        }
     }
 }
