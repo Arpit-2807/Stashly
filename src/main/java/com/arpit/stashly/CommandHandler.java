@@ -13,6 +13,14 @@ public class CommandHandler {
     }
 
     public String run(List<String> command) {
+        try {
+            return execute(command);
+        } catch (WrongTypeException e) {
+            return RespWriter.wrongType();
+        }
+    }
+
+    private String execute(List<String> command) {
         if(command.isEmpty()) {
             return RespWriter.error("empty command");
         }
@@ -125,6 +133,51 @@ public class CommandHandler {
                 }
                 return RespWriter.integer(store.persist(command.get(1)) ? 1 : 0);
 
+            case "LPUSH":
+                return push(command, true, "lpush");
+
+            case "RPUSH":
+                return push(command, false, "rpush");
+
+            case "LPOP": {
+                if (command.size() != 2) {
+                    return wrongArgs("lpop");
+                }
+                return RespWriter.bulk(store.pop(command.get(1), true));
+            }
+
+            case "RPOP": {
+                if (command.size() != 2) {
+                    return wrongArgs("rpop");
+                }
+                return RespWriter.bulk(store.pop(command.get(1), false));
+            }
+
+            case "LLEN":
+                if(command.size() != 2) {
+                    return wrongArgs("llen");
+                }
+                return RespWriter.integer(store.listLength(command.get(1)));
+
+            case "LRANGE":{
+                if(command.size() != 4) {
+                    return wrongArgs("lrange");
+                }
+                try {
+                    long start = Long.parseLong(command.get(2));
+                    long stop = Long.parseLong(command.get(3));
+                    return RespWriter.array(store.range(command.get(1), start, stop));
+                } catch (NumberFormatException e) {
+                    return RespWriter.error("value is not an integer or out of range");
+                }
+            }
+
+            case "TYPE":
+                if(command.size() != 2) {
+                    return wrongArgs("type");
+                }
+                return RespWriter.simple(store.type(command.get(1)));
+
             default:
                 return RespWriter.error("unknown command '" + name + "'");
         }
@@ -132,6 +185,14 @@ public class CommandHandler {
 
     private String wrongArgs(String commandName) {
         return RespWriter.error("wrong number of arguments for '" + commandName + "' command");
+    }
+
+    private String push(List<String> command, boolean atHead, String name) {
+        if(command.size() < 3) {
+            return wrongArgs(name);
+        }
+        int length = store.push(command.get(1), command.subList(2, command.size()), atHead);
+        return RespWriter.integer(length);
     }
 
     //SET key value [EX seconds | PX milliseconds]

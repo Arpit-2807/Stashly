@@ -1,21 +1,17 @@
 package com.arpit.stashly;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
-import java.util.Iterator;
-import java.util.Set;
 
 public class Store {
 
     private static final long NO_EXPIRY = -1;
 
-    // The value and its expiry time live in ONE object, so one atomic step can change both
-    private record Entry(String value, long expireAtMillis) {
+
+    // The value is an Object: a String (text) or a Deque<String> (a list)
+    private record Entry(Object value, long expireAtMillis) {
         boolean isExpired(long now) {
             return expireAtMillis != NO_EXPIRY && now >= expireAtMillis;
         }
@@ -47,6 +43,15 @@ public class Store {
         return entry;
     }
 
+    // one place that turn "some Object" into a list, or throws WRONGTYPE
+    @SuppressWarnings("unchecked")
+    private static Deque<String> asList(Object value) {
+        if(value instanceof Deque<?>) {
+            return (Deque<String>) value;
+        }
+        throw new WrongTypeException();
+    }
+
     // A plain SET also clears any old expiry, like real Redis
     public void set(String key, String value) {
         data.put(key, new Entry(value, NO_EXPIRY));
@@ -60,7 +65,13 @@ public class Store {
 
     public String get(String key) {
         Entry entry = live(key);
-        return (entry == null) ? null : entry.value();
+        if(entry == null) {
+            return null;
+        }
+        if(entry.value() instanceof String text) {
+            return text;
+        }
+        throw new WrongTypeException();
     }
 
     public boolean delete(String key) {
@@ -72,18 +83,112 @@ public class Store {
         return live(key) != null;
     }
 
-    // INCR keeps the key's expiry, like real Redis
+    public String type(String key) {
+        Entry entry = live(key);
+        if(entry == null) {
+            return "none";
+        }
+        return (entry.value() instanceof String) ? "string" : "list";
+    }
+
+    // A list under this key is wrong type
     public long incrBy(String key, long delta) {
         long now = clock.getAsLong();
         long[] result = new long[1];
         data.compute(key, (k, old) -> {
             boolean missing = (old == null) || old.isExpired(now);
-            long current = missing ? 0 : Long.parseLong(old.value());
+            long current = 0;
+            if(!missing) {
+                if(!(old.value() instanceof String text)) {
+                    throw new WrongTypeException();
+                }
+                current = Long.parseLong(text);
+            }
             result[0] = Math.addExact(current, delta);
-            long expireAt = missing ? NO_EXPIRY : old.expireAtMillis();
+            long expireAt = missing ? NO_EXPIRY : old. expireAtMillis();
             return new Entry(String.valueOf(result[0]), expireAt);
         });
         return result[0];
+    }
+
+    //The list is touched ONLY inside comput / computeIfPresent
+    //Add value at head (atHead = true) or tail. Returns the new length.
+    public int push(String key, List<String> values, boolean atHead) {
+        long now = clock.getAsLong();
+        int[] length = new int[1];
+        data.compute(key, (k,old) -> {
+            boolean missing = (old == null) || old.isExpired(now);
+            Deque<String> list = missing ? new ArrayDeque<>() : asList(old.value());
+            long expireAt = missing ? NO_EXPIRY : old.expireAtMillis();
+            for(String value : values) {
+                if(atHead) {
+                    list.addFirst(value);
+                } else {
+                    list.addLast(value);
+                }
+            }
+            length[0] = list.size();
+            return new Entry(list, expireAt);
+        });
+        return length[0];
+    }
+
+    //Removes and returns the head (or the tail). Null if there is no List.
+    // An empty list is removed, so the kry disappears.
+    public String pop(String key, boolean fromHead) {
+        long now = clock.getAsLong();
+        String[] result = new String[1];
+        data.computeIfPresent(key, (k, old) -> {
+           if(old.isExpired(now)) {
+               return null;
+           }
+           Deque<String> list = asList(old.value());
+           result[0] = fromHead ? list.pollFirst() : list.pollLast();
+           return list.isEmpty() ? null : old;
+        });
+        return result[0];
+    }
+
+    public int listLength(String key) {
+        long now = clock.getAsLong();
+        int[] length = new int[1];
+        data.computeIfPresent(key, (k,old) -> {
+            if(old.isExpired(now)) {
+                return null;
+            }
+            length[0] = asList(old.value()).size();
+            return old;
+        });
+        return length[0];
+    }
+
+    //Items from index start to index stop, both included. Negative numbers count from the end
+    public List<String> range(String key, long start, long stop) {
+        long now = clock.getAsLong();
+        List<String> result = new ArrayList<>();
+        data.computeIfPresent(key, (k, old) -> {
+            if(old.isExpired(now)) {
+                return null;
+            }
+            Deque<String> list = asList(old.value());
+            long size = list.size();
+            long from = (start < 0) ? size + start : start;
+            long to = (stop < 0) ? size + stop : stop;
+            from = Math.max(from, 0);
+            to = Math.min(to, size-1);
+            long index = 0;
+            for(String item : list) {
+                if(index > to) {
+                    break;
+                }
+                if(index >= from) {
+                    result.add(item);
+                }
+                index++;
+            }
+            return old;
+        });
+        return result;
     }
 
     // Returns true if the key exists. A time in the past deletes the key.

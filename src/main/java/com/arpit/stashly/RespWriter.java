@@ -20,6 +20,8 @@ public class RespWriter {
         return ":" + number + "\r\n";
     }
 
+    public static String wrongType() { return "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";}
+
     // $5\r\nhello\r\n -> text with its length. null means "nothing foud"
     public static String bulk(String text) {
         if(text == null) {
