@@ -6,6 +6,7 @@ public class WrongTypeException extends RuntimeException {
     public WrongTypeException() {
 
         //last two flags: no suppressed list, and NO stack trace (cheap to create)
-        super("wrong type", null, false, false);
+        super("wrong type", null, false, false
+        );
     }
 }

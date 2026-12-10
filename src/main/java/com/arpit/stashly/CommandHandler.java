@@ -178,6 +178,44 @@ public class CommandHandler {
                 }
                 return RespWriter.simple(store.type(command.get(1)));
 
+            case "HSET": {
+                if(command.size() < 4 || command.size() % 2 !=0) {
+                    return wrongArgs("hset");
+                }
+                int added = store.hset(command.get(1), command.subList(2, command.size()));
+                return RespWriter.integer(added);
+            }
+
+            case "HGET":
+                if(command.size() != 3) {
+                    return wrongArgs("hget");
+                }
+                return RespWriter.bulk(store.hget(command.get(1), command.get(2)));
+
+            case "HDEL":
+                if (command.size() < 3) {
+                    return wrongArgs("hdel");
+                }
+                return RespWriter.integer(store.hdel(command.get(1), command.subList(2, command.size())));
+
+            case "HGETALL":
+                if(command.size() != 2) {
+                    return wrongArgs("hgetall");
+                }
+                return RespWriter.array(store.hgetall(command.get(1)));
+
+            case "HLEN":
+                if(command.size() != 2) {
+                    return wrongArgs("hlen");
+                }
+                return RespWriter.integer(store.hashLength(command.get(1)));
+
+            case "HEXISTS":
+                if(command.size() != 3) {
+                    return wrongArgs("hexists");
+                }
+                return RespWriter.integer(store.hget(command.get(1), command.get(2)) != null ? 1 : 0);
+
             default:
                 return RespWriter.error("unknown command '" + name + "'");
         }

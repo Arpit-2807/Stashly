@@ -4,6 +4,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
+import java.util.LinkedHashMap;
 
 public class Store {
 
@@ -52,6 +53,15 @@ public class Store {
         throw new WrongTypeException();
     }
 
+    //One place that turns "Some Object" into a hash, or throws WRONGTYPE
+    @SuppressWarnings("unchecked")
+    private static Map<String,String> asHash(Object value) {
+        if(value instanceof Map<?,?>) {
+            return (Map<String,String>) value;
+        }
+        throw new WrongTypeException();
+    }
+
     // A plain SET also clears any old expiry, like real Redis
     public void set(String key, String value) {
         data.put(key, new Entry(value, NO_EXPIRY));
@@ -83,12 +93,19 @@ public class Store {
         return live(key) != null;
     }
 
+    // "String", "List", "Hash" or "none"
     public String type(String key) {
         Entry entry = live(key);
         if(entry == null) {
             return "none";
         }
-        return (entry.value() instanceof String) ? "string" : "list";
+        if(entry.value() instanceof String) {
+            return "string";
+        }
+        if(entry.value() instanceof Deque<?>) {
+            return "list";
+        }
+        return "hash";
     }
 
     // A list under this key is wrong type
@@ -190,6 +207,89 @@ public class Store {
         });
         return result;
     }
+
+    // hashes: the field map is touched only inside compute / computeIfPresent
+    // fieldAndValues is [field1, value1, field2, value2,....]. Returns how many fields are new.
+    public int hset(String key, List<String> fieldsAndValues) {
+        long now = clock.getAsLong();
+        int[] added = new int[1];
+        data.compute(key, (k, old) -> {
+            boolean missing = (old == null) || old.isExpired(now);
+            Map<String, String> hash = missing ? new LinkedHashMap<>() : asHash(old.value());
+            long expireAt = missing ? NO_EXPIRY : old.expireAtMillis();
+            for (int i = 0; i < fieldsAndValues.size(); i += 2) {
+                String previous = hash.put(fieldsAndValues.get(i), fieldsAndValues.get(i + 1));
+                if (previous == null) {
+                    added[0]++;
+                }
+            }
+            return new Entry(hash, expireAt);
+        });
+        return added[0];
+    }
+
+    public String hget(String key, String field) {
+        long now = clock.getAsLong();
+        String[] result = new String[1];
+        data.computeIfPresent(key, (k, old) -> {
+            if(old.isExpired(now)) {
+                return null;
+            }
+            result[0] = asHash(old.value()).get(field);
+            return old;
+        });
+        return result[0];
+    }
+
+    //Removes fields, Returns how many were really removed. An empty hash removes the key.
+    public int hdel(String key, List<String> fields) {
+        long now = clock.getAsLong();
+        int[] removed = new int[1];
+        data.computeIfPresent(key, (k, old) -> {
+            if(old.isExpired(now)) {
+                return null;
+            }
+            Map<String, String> hash = asHash(old.value());
+            for(String field : fields) {
+                if(hash.remove(field) != null) {
+                    removed[0]++;
+                }
+            }
+            return hash.isEmpty() ? null : old;
+        });
+        return removed[0];
+    }
+
+    public int hashLength(String key) {
+        long now = clock.getAsLong();
+        int[] length = new int[1];
+        data.computeIfPresent(key, (k, old) -> {
+            if(old.isExpired(now)) {
+                return null;
+            }
+            length[0] = asHash(old.value()).size();
+            return old;
+        });
+        return length[0];
+    }
+
+    // [field1, value1, field2, value2,...] in insertion order
+    public List<String> hgetall(String key) {
+        long now = clock.getAsLong();
+        List<String> result = new ArrayList<>();
+        data.computeIfPresent(key, (k, old) -> {
+            if(old.isExpired(now)) {
+                return null;
+            }
+            for(Map.Entry<String, String> field : asHash(old.value()).entrySet()) {
+                result.add(field.getKey());
+                result.add(field.getValue());
+            }
+            return old;
+        });
+        return result;
+    }
+
 
     // Returns true if the key exists. A time in the past deletes the key.
     public boolean expire(String key, long seconds) {
